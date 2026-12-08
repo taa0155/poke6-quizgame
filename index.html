@@ -35,7 +35,7 @@ const REGS=["カントー","ジョウト","ホウエン","シンオウ","イッ�
 const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
 const app=document.getElementById('app'),byName=new Map(D.map(r=>[r[0],r]));
 const show=(...n)=>app.replaceChildren(...n);
-let db,me,myName,gid,idx,g,gr,hb,pickNode,busy=false,cpu=false,cpuLv=1;const cpuUsed=new Set();
+let db,me,myName,gid,idx,g,gr,hb,pickNode,busy=false,cpu=false,cpuLv=1,oppLeft=false,lastW=-1,resetting=false;const cpuUsed=new Set();
 
 function home(){
   const b=el('div','start');b.append(el('h1','','ポケモン指摘バトル'));
@@ -54,6 +54,8 @@ const FIREBASE_CONFIG={
   authDomain:"poke6-quizgame.firebaseapp.com",
   databaseURL:"https://poke6-quizgame-default-rtdb.asia-southeast1.firebasedatabase.app",
   projectId:"poke6-quizgame",
+  storageBucket:"poke6-quizgame.firebasestorage.app",
+  messagingSenderId:"33341284945",
   appId:"1:33341284945:web:bb7a1ff27a6c8e6b9c4e70"
 };
 function ensureDb(){
@@ -85,23 +87,36 @@ function match(all){
   const q=w[p%2?p-1:p+1];if(!q)return;
   join(p%2?q.id+'~'+me:me+'~'+q.id,nm);
 }
+function resetGame(){
+  const F=Math.random()<.5?0:1,SQ0=shuf();
+  gr.update({open0:[0,0,0,0,0,0],open1:[0,0,0,0,0,0],picks0:null,picks1:null,hist:null,act:null,rematch0:null,rematch1:null,
+    turn:F,['n'+F]:1,['n'+(1-F)]:0,['seq'+F]:SQ0,['seq'+(1-F)]:null,kind:SQ0[0],msg:g.names[F]+'さんが先攻です！',winner:-1});
+}
 function join(id,nm){
   gid=id;db.ref('lobby').off();
   db.ref('lobby/'+me).update({game:gid});
   const ab=gid.split('~'),a=ab[0],b=ab[1];idx=me===a?0:1;
   gr=db.ref('games/'+gid);
+  gr.onDisconnect().remove();
   const SQ0=shuf(),F=Math.random()<.5?0:1;
   if(idx===0)gr.once('value').then(s=>{if(!s.exists())gr.set({names:[nm(a),nm(b)],open0:[0,0,0,0,0,0],open1:[0,0,0,0,0,0],turn:F,['n'+F]:1,['n'+(1-F)]:0,['seq'+F]:SQ0,kind:SQ0[0],msg:[nm(a),nm(b)][F]+'さんが先攻です！',winner:-1})});
   show(el('p','msg','マッチングしました！準備中…'));
-  gr.on('value',s=>{if(s.exists()){g=norm(s.val());render()}});
+  gr.on('value',s=>{
+    if(!s.exists()){if(g&&!oppLeft){oppLeft=true;render()}return}
+    oppLeft=false;g=norm(s.val());
+    if(lastW>=0&&g.winner<0){pickNode=null;resetting=false}
+    lastW=g.winner;
+    if(idx===0&&g.winner>=0&&g.rematch0&&g.rematch1&&!resetting){resetting=true;resetGame();return}
+    render();
+  });
 }
 const KINDS=['type','region','height','weight'];
 const shuf=()=>{const a=[...KINDS];for(let i=3;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
 const LBL=(k,v)=>k==='height'?v[0]+'m以上、'+v[1]+'m以下':k==='weight'?v[0]+'kg以上、'+v[1]+'kg以下':v;
 const hit=(r,k,v)=>k==='type'?(r[1]===v||r[2]===v):k==='region'?r[3]===v:k==='height'?(r[4]>=v[0]-1e-9&&r[4]<=v[1]+1e-9):(r[5]>=v[0]-1e-9&&r[5]<=v[1]+1e-9);
-const upd=o=>{if(cpu){Object.assign(g,o);render();return Promise.resolve()}return gr.update(o)};
+const upd=o=>{if(cpu){Object.assign(g,o);render();return Promise.resolve()}if(oppLeft)return Promise.resolve();return gr.update(o)};
 function startCpu(name,lv){
-  cpu=true;cpuLv=lv;idx=0;myName=name;const SQ0=shuf(),F=Math.random()<.5?0:1;const s=new Set();while(s.size<6)s.add(D[Math.floor(Math.random()*D.length)][0]);
+  cpu=true;cpuLv=lv;idx=0;myName=name;pickNode=null;cpuUsed.clear();busy=false;const SQ0=shuf(),F=Math.random()<.5?0:1;const s=new Set();while(s.size<6)s.add(D[Math.floor(Math.random()*D.length)][0]);
   g={names:[name,'CPU'],picks0:[],picks1:[...s],open0:[0,0,0,0,0,0],open1:[0,0,0,0,0,0],turn:F,['n'+F]:1,['n'+(1-F)]:0,['seq'+F]:SQ0,['seq'+(1-F)]:[],kind:SQ0[0],act:null,msg:[name,'CPU'][F]+'が先攻です！',winner:-1};
   render();
 }
@@ -144,6 +159,7 @@ function panel(who,title){
 function render(){
   const opp=1-idx,on=g.names[opp];
   const head=el('div','banner',cpu?'コンピュータ戦スタート（強さ：'+['やさしい','ふつう','つよい'][cpuLv]+'）！相手の6体はランダムに選ばれています':on+'さんとマッチングしました！');
+  if(oppLeft&&!cpu&&g.winner<0){const bb=el('button','go','タイトルへ戻る');bb.onclick=()=>location.reload();show(head,el('p','msg big',on+'さんが退出しました（あなたの不戦勝です）'),bb);return}
   if(!g['picks'+idx].length){if(!pickNode)pickNode=pickUI();show(head,pickNode);return}
   if(!g['picks'+opp].length){show(head,el('p','msg','相手が6体を選ぶのを待っています…'));return}
   const cols=el('div','cols');
@@ -151,7 +167,12 @@ function render(){
   const bar=el('div','bar');
   if(g.winner>=0){
     bar.append(el('span','big',g.winner===idx?'🎉 あなたの勝ち！':'😢 '+on+'さんの勝ち…'));
-    const b=el('button','go','新しい対戦へ');b.onclick=()=>location.reload();bar.append(b);
+    const rb=el('button','go','もう一度対戦');
+    if(cpu){rb.onclick=()=>startCpu(myName,cpuLv)}
+    else if(oppLeft){rb.textContent='相手が退出しました';rb.disabled=true}
+    else if(g['rematch'+idx]){rb.textContent='相手の返事を待っています…';rb.disabled=true}
+    else{if(g['rematch'+opp])rb.textContent='もう一度対戦（相手が希望しています）';rb.onclick=()=>{rb.disabled=true;gr.update({['rematch'+idx]:true})}}
+    const b=el('button','','タイトルへ戻る');b.onclick=()=>location.reload();bar.append(rb,b);
   }else if(g.act){
     bar.append(el('span','big',g.names[g.act.by]+'さんが「'+LBL(g.act.kind,g.act.val)+'」を指摘！ 判定中…'));
   }else if(g.turn===idx){
@@ -191,7 +212,7 @@ async function fire(who,kind,val){
   if(who===idx)busy=true;const opp=1-who,ops=g['picks'+opp];
   await upd({act:{by:who,kind,val}});
   setTimeout(async()=>{
-    const op=[...g['open'+opp]];let n=0;
+    if(!cpu&&oppLeft)return;const op=[...g['open'+opp]];let n=0;
     ops.forEach((nm,k)=>{if(op[k])return;const r=byName.get(nm);
       if(hit(r,kind,val)){op[k]=true;n++}});
     const cn=g['n'+opp]||0,sq=cn%4?g['seq'+opp]:shuf();
